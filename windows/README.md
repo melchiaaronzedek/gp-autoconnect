@@ -7,11 +7,9 @@ The same trade-off as on Linux applies: anyone with admin rights on this PC can 
 ## What you need
 
 - **Python 3.6 or newer.** Anaconda works. The installer finds it in the usual places.
-- **openconnect.exe.** Install either one:
-  - OpenConnect-GUI, using the official Windows installer from the OpenConnect project: <https://www.infradead.org/openconnect-gui/download/openconnect-gui-1.6.2-win64.exe>. You don't need to use the GUI itself. The installer looks for `openconnect.exe` in its folder.
-  - Or MSYS2 (<https://www.msys2.org>), then in an MSYS2 terminal run `pacman -S mingw-w64-ucrt-x86_64-openconnect`.
+- **OpenConnect-GUI**, the official Windows installer from the OpenConnect project: <https://www.infradead.org/openconnect-gui/download/openconnect-gui-1.6.2-win64.exe>. You never open the GUI. It ships no `openconnect.exe`, only the OpenConnect library (`libopenconnect-5.dll`, v9.12), `wintun.dll` and `vpnc-script.js`, and `gp-windows.py` drives that library directly.
 
-  If the installer can't find it, point at it: `install.cmd -OpenConnect "C:\path\to\openconnect.exe"`.
+  A command-line `openconnect.exe` works too, for example from MSYS2: `install.cmd -OpenConnect "C:\path\to\openconnect.exe"`.
 - The QR code from the MFA email (PDF, PNG or JPG), or the secret key printed under it.
 
 ## Install
@@ -58,5 +56,6 @@ To change the password or the QR code later, run `install.cmd -ResetCreds` or `i
 Run `gp log`, then look for these lines:
 
 - `Login rejected`: wrong password, or the PC clock is off. TOTP needs the clock right to within about 30 seconds, so turn on "Set time automatically".
-- `Cannot start openconnect`: the path in `C:\ProgramData\gp-autoconnect\config` is wrong. Run the installer again with `-OpenConnect`.
+- `Cannot start openconnect`: the path in `C:\ProgramData\gp-autoconnect\config` is wrong. Run the installer again, with `-OpenConnect` if you use a command-line openconnect.
+- `Could not create the tunnel adapter`: the task isn't running with admin rights, or `wintun.dll` is missing. Run the installer again.
 - Errors about tun, TAP or wintun: `wintun.dll` must sit next to `openconnect.exe`. It comes from <https://www.wintun.net>, amd64 build.

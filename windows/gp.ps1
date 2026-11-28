@@ -11,9 +11,13 @@ if (-not $admin -and $Cmd -notin @('status', 'log')) {
     exit
 }
 
+function Get-VpnProcs {
+    Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='openconnect.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq 'openconnect.exe' -or $_.CommandLine -match 'gp-windows\.py' }
+}
 function Stop-Vpn {
     Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
-    Get-Process openconnect -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-VpnProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 switch ($Cmd) {
@@ -26,10 +30,10 @@ switch ($Cmd) {
         $t = Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
         if (-not $t) { "Not installed."; break }
         "Task:        $($t.State)"
-        $oc = Get-Process openconnect -ErrorAction SilentlyContinue
-        "openconnect: $(if ($oc) { 'running (pid ' + $oc.Id + ')' } else { 'not running' })"
+        $procs = @(Get-VpnProcs)
+        "Processes:   $(if ($procs) { ($procs | ForEach-Object { $_.Name + ' ' + $_.ProcessId }) -join ', ' } else { 'none' })"
         Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object { $_.InterfaceAlias -match 'wintun|openconnect|tap|tun' } |
+            Where-Object { $_.InterfaceAlias -match 'wintun|openconnect|tap|tun|cgp' } |
             ForEach-Object { "Tunnel:      $($_.InterfaceAlias) $($_.IPAddress)" }
         if (Test-Path $Log) { ""; Get-Content $Log -Tail 5 }
     }

@@ -211,12 +211,108 @@ def submit_hip(server, cookie):
 # ---------------------------------------------------------------- reconnect loop
 
 def openconnect_cmd(conf):
+    if conf.get("library"):   # OpenConnect-GUI ships only the library: drive it from Python (see connect())
+        return [sys.executable, "-I", os.path.abspath(__file__), "connect"]
     cmd = [conf.get("openconnect") or "openconnect.exe",
            "--protocol=gp", "--cookie-on-stdin", "--non-inter",
            "--os=linux-64", "--reconnect-timeout=60"]
     if conf.get("script"):
-        cmd.append("--script=" + conf["script"])
+        cmd.append("--script=" + conf["script"])   # a .js path; openconnect runs it with cscript.exe
     return cmd + [conf["server"]]
+
+
+def _printf(fmt, args):
+    """Format a C printf string from raw varargs (libopenconnect's log callback is variadic)."""
+    import ctypes
+    import re
+    args = list(args)
+    long64 = os.name != "nt"   # Windows is LLP64: %ld is 32-bit there
+
+    def take():
+        return (args.pop(0) or 0) if args else 0
+
+    def conv(m):
+        flags, width, prec, length, c = m.groups()
+        if c == "%":
+            return "%"
+        if width == "*":
+            width = str(ctypes.c_int(take() & 0xFFFFFFFF).value)
+        if prec == ".*":
+            prec = "." + str(ctypes.c_int(take() & 0xFFFFFFFF).value)
+        v = take()
+        if c == "s":
+            s = ctypes.string_at(v).decode("utf-8", "replace") if v else "(null)"
+            if prec:
+                s = s[: max(0, int(prec[1:] or 0))]
+            return s
+        if c == "c":
+            return chr(v & 0xFF)
+        if c == "p":
+            return hex(v)
+        bits = 64 if length in ("ll", "z", "j", "t", "I64") or (length == "l" and long64) else 32
+        v &= (1 << bits) - 1
+        if c in "di" and v >> (bits - 1):
+            v -= 1 << bits
+        spec = "%" + (flags or "") + (width or "") + (prec or "") + {"i": "d", "u": "d"}.get(c, c)
+        return spec % v
+    return re.sub(r"%([-+ #0]*)(\*|\d+)?(\.\*|\.\d*)?(hh|h|ll|l|z|j|t|I64)?([diouxXscp%])", conv, fmt)
+
+
+def connect(server, cookie, lib_path, script):
+    """Run one VPN session through libopenconnect (what openconnect.exe's main() does)."""
+    import ctypes
+    from ctypes import c_char_p, c_int, c_void_p, CFUNCTYPE, POINTER
+    libdir = os.path.dirname(lib_path)
+    os.environ["PATH"] = libdir + os.pathsep + os.environ.get("PATH", "")
+    if hasattr(os, "add_dll_directory"):
+        os.add_dll_directory(libdir)
+    if os.path.exists(os.path.join(libdir, "wintun.dll")):
+        # openconnect loads wintun.dll only from the exe's folder or System32; preloading makes it reuse this one
+        ctypes.WinDLL(os.path.join(libdir, "wintun.dll"))
+    lib = ctypes.CDLL(lib_path)
+    lib.openconnect_get_version.restype = c_char_p
+    lib.openconnect_vpninfo_new.restype = c_void_p
+    for fn in ("set_protocol", "set_reported_os", "parse_url", "set_cookie", "make_cstp_connection",
+               "setup_dtls", "setup_tun_device", "mainloop", "set_loglevel", "get_ip_info"):
+        getattr(lib, "openconnect_" + fn).argtypes = None
+    say(f"libopenconnect {lib.openconnect_get_version().decode()}")
+
+    progress_t = CFUNCTYPE(None, c_void_p, c_int, c_char_p, *([ctypes.c_uint64] * 8))
+    validate_t = CFUNCTYPE(c_int, c_void_p, c_char_p)
+    authform_t = CFUNCTYPE(c_int, c_void_p, c_void_p)
+
+    def progress(_priv, level, fmt, *a):
+        try:
+            msg = _printf(fmt.decode("utf-8", "replace"), a)
+        except Exception:
+            msg = fmt.decode("utf-8", "replace")
+        sys.stderr.write(msg if msg.endswith("\n") else msg + "\n")
+        sys.stderr.flush()
+
+    # Only called when the gateway's certificate fails normal verification: refuse.
+    cbs = (validate_t(lambda _p, reason: (say(f"Rejecting server certificate: {reason}"), 1)[1]),
+           authform_t(lambda _p, _f: -1), progress_t(progress))
+    vi = c_void_p(lib.openconnect_vpninfo_new(b"PAN GlobalProtect", cbs[0], None, cbs[1], cbs[2], None))
+    if not vi.value:
+        raise SystemExit("openconnect_vpninfo_new failed")
+    lib.openconnect_set_loglevel(vi, 1)  # PRG_INFO
+    for fn, arg in (("set_protocol", b"gp"), ("set_reported_os", b"linux-64"),
+                    ("parse_url", server.encode()), ("set_cookie", cookie.encode())):
+        if getattr(lib, "openconnect_" + fn)(vi, c_char_p(arg)):
+            raise SystemExit(f"openconnect_{fn} failed")
+    if lib.openconnect_make_cstp_connection(vi):
+        raise SystemExit("Could not connect to gateway")
+    if lib.openconnect_setup_dtls(vi, 60):
+        say("ESP (UDP) not available; using the HTTPS tunnel")
+    if lib.openconnect_setup_tun_device(vi, c_char_p(script.encode() if script else None), None):
+        raise SystemExit("Could not create the tunnel adapter (wintun)")
+    info = c_void_p()
+    if lib.openconnect_get_ip_info(vi, ctypes.byref(info), None, None) == 0 and info.value:
+        addr = ctypes.cast(info, POINTER(c_char_p))[0]
+        say(f"Configured as {addr.decode() if addr else '?'}")
+    ret = lib.openconnect_mainloop(vi, 60, 10)
+    say(f"VPN session ended ({ret})")
+    return 1
 
 
 def run():
@@ -342,6 +438,9 @@ if __name__ == "__main__":
         setup(rest)
     elif cmd == "otp":
         otp(rest)
+    elif cmd == "connect":   # child of run(): cookie on stdin
+        c = load_conf()
+        sys.exit(connect(c["server"], sys.stdin.readline().strip(), c["library"], c.get("script", "")))
     else:
         print(__doc__)
         sys.exit(3)

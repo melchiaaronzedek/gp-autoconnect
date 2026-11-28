@@ -46,22 +46,28 @@ if (-not $OpenConnect) {
     $cands += Get-Command openconnect.exe -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
     $OpenConnect = First-Existing $cands
 }
+# OpenConnect-GUI ships no openconnect.exe, only libopenconnect-5.dll, which gp-windows.py can drive directly.
+$Library = ''
 if (-not $OpenConnect) {
+    $Library = First-Existing @("$env:ProgramFiles\OpenConnect-GUI\libopenconnect-5.dll", "${env:ProgramFiles(x86)}\OpenConnect-GUI\libopenconnect-5.dll")
+}
+if (-not $OpenConnect -and -not $Library) {
     Write-Host ""
-    Write-Host "openconnect.exe not found. Install OpenConnect for Windows (see windows\README.md), then run install.cmd again,"
+    Write-Host "OpenConnect not found. Install OpenConnect-GUI (see windows\README.md), then run install.cmd again,"
     Write-Host "or run:  install.cmd -OpenConnect C:\path\to\openconnect.exe"
     exit 1
 }
-$ocDir = Split-Path $OpenConnect
-Write-Host "openconnect: $OpenConnect"
-try { & $OpenConnect --version | Select-Object -First 1 | Write-Host } catch { }
+if ($Library) { $ocDir = Split-Path $Library; Write-Host "openconnect library: $Library" }
+else { $ocDir = Split-Path $OpenConnect; Write-Host "openconnect: $OpenConnect"
+       try { & $OpenConnect --version | Select-Object -First 1 | Write-Host } catch { } }
 
-# openconnect.exe runs vpnc-script-win.js from its own folder by default. Some packages name it differently.
+# The vpnc script sets routes and DNS. openconnect.exe finds vpnc-script-win.js in its folder by itself;
+# otherwise pass the path (openconnect runs it with cscript.exe).
 $Script = ''
-if (-not (Test-Path (Join-Path $ocDir 'vpnc-script-win.js'))) {
-    $alt = First-Existing @((Join-Path $ocDir 'vpnc-script.js'), (Join-Path $Src 'vpnc-script-win.js'))
-    if ($alt) { $Script = "cscript.exe //nologo `"$alt`"" ; Write-Host "vpnc script: $alt" }
-    else { Write-Warning "No vpnc-script-win.js next to openconnect.exe: the tunnel will come up without routes/DNS. See windows\README.md" }
+if ($Library -or -not (Test-Path (Join-Path $ocDir 'vpnc-script-win.js'))) {
+    $Script = First-Existing @((Join-Path $ocDir 'vpnc-script-win.js'), (Join-Path $ocDir 'vpnc-script.js'), (Join-Path $Src 'vpnc-script-win.js'))
+    if ($Script) { Write-Host "vpnc script: $Script" }
+    else { Write-Warning "No vpnc-script found: the tunnel will come up without routes/DNS. See windows\README.md"; $Script = '' }
 }
 if (-not (Test-Path (Join-Path $ocDir 'wintun.dll'))) {
     Write-Warning "No wintun.dll next to openconnect.exe. If connecting fails with a tun/TAP error, see windows\README.md"
@@ -73,7 +79,7 @@ Copy-Item (Join-Path $Src '..\gp-login.py'), (Join-Path $Src 'gp-windows.py') $I
 # creds folder: SYSTEM and Administrators only (SIDs, so it works on any Windows language)
 & icacls $Secret /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 
-@("server=cgp.cdot.in", "openconnect=$OpenConnect", "script=$Script") | Set-Content -Encoding ASCII (Join-Path $Data 'config')
+@("server=cgp.cdot.in", "openconnect=$OpenConnect", "library=$Library", "script=$Script") | Set-Content -Encoding ASCII (Join-Path $Data 'config')
 
 # --- credentials + MFA secret ----------------------------------------------
 $gpw = Join-Path $InstDir 'gp-windows.py'
@@ -115,8 +121,7 @@ $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccou
 $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
              -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
              -MultipleInstances IgnoreNew
-Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
-Get-Process openconnect -ErrorAction SilentlyContinue | Stop-Process -Force
+& (Join-Path $Src 'gp.ps1') stop | Out-Null
 Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Remove-Item (Join-Path $Data 'last_totp_step') -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $Src 'gp.ps1'), (Join-Path $Src 'gp.cmd') $InstDir -Force

@@ -6,7 +6,9 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 }
 $Task = 'GP-Autoconnect'
 Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
-Get-Process openconnect -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='openconnect.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -eq 'openconnect.exe' -or $_.CommandLine -match 'gp-windows\.py' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force (Join-Path $env:ProgramFiles 'gp-autoconnect'), (Join-Path $env:ProgramData 'gp-autoconnect') -ErrorAction SilentlyContinue
 if (Get-Service PanGPS -ErrorAction SilentlyContinue) {
