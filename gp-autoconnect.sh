@@ -14,9 +14,10 @@ SERVER=cgp.cdot.in
 HIP=()
 [ -x /usr/libexec/openconnect/hipreport.sh ] && HIP=(--csd-wrapper=/usr/libexec/openconnect/hipreport.sh)
 
-# Wait for basic network before trying, so we don't burn logins while offline.
-for _ in $(seq 1 30); do
-    getent hosts "$SERVER" >/dev/null && break
+# Wait (bounded) for the gateway name to resolve, so we don't burn logins while offline.
+# Each lookup is capped: a dead DNS server otherwise makes getent hang for minutes.
+for _ in $(seq 1 15); do
+    timeout 5 getent hosts "$SERVER" >/dev/null && break
     sleep 2
 done
 

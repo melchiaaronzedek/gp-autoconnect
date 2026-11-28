@@ -21,7 +21,10 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-STATE = "/run/gp-autoconnect/last_totp_step"
+if os.name == "nt":
+    STATE = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "gp-autoconnect", "last_totp_step")
+else:
+    STATE = "/run/gp-autoconnect/last_totp_step"
 
 # jnlp <argument> positions saved into the cookie (same as openconnect's gp_login_args)
 SAVED_ARGS = {1: "authcookie", 3: "portal", 4: "user", 7: "domain", 15: "preferred-ip", 18: "preferred-ipv6"}
@@ -83,10 +86,12 @@ def fresh_code(spec):
     return totp(key, digits, period, digest, step)
 
 
-def post(server, body):
+def post(server, body, path="/ssl-vpn/login.esp"):
+    """POST a dict (form-encoded) or a ready-made string body to the gateway."""
+    data = body if isinstance(body, str) else urllib.parse.urlencode(body)
     req = urllib.request.Request(
-        f"https://{server}/ssl-vpn/login.esp",
-        data=urllib.parse.urlencode(body).encode(),
+        f"https://{server}{path}",
+        data=data.encode(),
         headers={"User-Agent": "PAN GlobalProtect", "Content-Type": "application/x-www-form-urlencoded"},
     )
     with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context()) as r:
@@ -116,11 +121,8 @@ def build_cookie(xml_text, computer):
     return "&".join(parts)
 
 
-def main():
-    if len(sys.argv) != 3:
-        log(__doc__)
-        return 3
-    creds_file, server = sys.argv[1], sys.argv[2]
+def login(creds_file, server):
+    """Return (exit_code, cookie); cookie is None unless exit_code is 0."""
     try:
         with open(creds_file) as f:
             lines = f.read().splitlines()
@@ -128,7 +130,7 @@ def main():
         parse_totp(totp_spec)
     except (OSError, IndexError, ValueError, KeyError) as e:
         log(f"Bad credentials file {creds_file}: {type(e).__name__} (need user, password, TOTP secret)")
-        return 3
+        return 3, None
 
     computer = socket.gethostname()
     base = {
@@ -146,27 +148,36 @@ def main():
             msg = js_var(resp, r"var respMsg") or ""
             if status != "Challenge":
                 log(f"Login rejected: {msg or status}")
-                return 2
+                return 2, None
             input_str = js_var(resp, r"thisForm\.inputStr\.value")
             log(f"Server challenge: {msg}")
             resp = post(server, {**base, "inputStr": input_str or "", "user": user, "passwd": fresh_code(totp_spec)})
         else:
             log("Too many challenges")
-            return 2
+            return 2, None
         cookie = build_cookie(resp, computer)
     except urllib.error.HTTPError as e:
         log(f"HTTP error {e.code} from gateway")
-        return 2 if e.code in (401, 403, 512) else 4
+        return (2 if e.code in (401, 403, 512) else 4), None
     except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
         log(f"Network error: {e}")
-        return 4
+        return 4, None
     except (ET.ParseError, ValueError) as e:
         log(f"Unexpected login response: {e}")
-        return 4
+        return 4, None
 
     log("Login OK")
-    print(cookie)
-    return 0
+    return 0, cookie
+
+
+def main():
+    if len(sys.argv) != 3:
+        log(__doc__)
+        return 3
+    rc, cookie = login(sys.argv[1], sys.argv[2])
+    if rc == 0:
+        print(cookie)
+    return rc
 
 
 if __name__ == "__main__":

@@ -6,12 +6,13 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStartPre=-/sbin/ip link delete gpd0
-ExecStartPre=-/sbin/ip link delete gpoc0
+ExecStartPre=-/usr/local/lib/gp-autoconnect/cleanup.sh
 ExecStart=/usr/local/bin/gp-autoconnect.sh
+ExecStopPost=-/usr/local/lib/gp-autoconnect/cleanup.sh
 Restart=always
 RestartSec=20
 KillSignal=SIGINT
+TimeoutStopSec=20
 
 [Install]
 WantedBy=multi-user.target

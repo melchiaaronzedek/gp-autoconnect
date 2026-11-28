@@ -1,0 +1,62 @@
+# Windows version
+
+Same idea as the Linux version: it logs in with your password and a TOTP code it generates itself, connects with openconnect, and logs in again whenever the VPN drops. It runs as a scheduled task under SYSTEM, starts at boot, and keeps running on battery.
+
+The same trade-off as on Linux applies: anyone with admin rights on this PC can sign in to the VPN as you without your phone. Read [the main README](../README.md#before-you-install-what-the-mfa-automation-costs-you) first.
+
+## What you need
+
+- **Python 3.6 or newer.** Anaconda works. The installer finds it in the usual places.
+- **openconnect.exe.** Install either one:
+  - OpenConnect-GUI, using the official Windows installer from the OpenConnect project: <https://www.infradead.org/openconnect-gui/download/openconnect-gui-1.6.2-win64.exe>. You don't need to use the GUI itself. The installer looks for `openconnect.exe` in its folder.
+  - Or MSYS2 (<https://www.msys2.org>), then in an MSYS2 terminal run `pacman -S mingw-w64-ucrt-x86_64-openconnect`.
+
+  If the installer can't find it, point at it: `install.cmd -OpenConnect "C:\path\to\openconnect.exe"`.
+- The QR code from the MFA email (PDF, PNG or JPG), or the secret key printed under it.
+
+## Install
+
+1. Download the repo (green **Code** button, then **Download ZIP**) and unzip it.
+2. Open the `windows` folder and double-click `install.cmd`. Accept the admin prompt.
+3. Type your username and password, then drag the QR PDF into the window and press Enter.
+4. Compare the code it prints with your phone's authenticator app. They should match.
+
+The installer then watches the log for 30 seconds. You're connected when you see `Login OK` followed by `Configured as <ip>`.
+
+If the official GlobalProtect client is installed, the installer offers to disable it, because both clients can't hold the tunnel at once. `uninstall.cmd` turns it back on.
+
+## Everyday use
+
+Run these from `C:\Program Files\gp-autoconnect`, or add that folder to PATH:
+
+| Command | What it does |
+|---|---|
+| `gp status` | Shows whether it's connected, plus the last log lines |
+| `gp log` | Follows the log live (Ctrl+C to stop watching) |
+| `gp stop` | Disconnects until the next boot or `gp start` |
+| `gp start` / `gp restart` | Connects, or reconnects |
+| `gp disable` / `gp enable` | Stops it starting at boot, or turns that back on |
+| `gp otp` / `gp otp-watch` | Shows the current MFA code, for signing in somewhere else |
+
+Commands that change something ask for admin rights.
+
+## Where things live
+
+- `C:\Program Files\gp-autoconnect\`: the scripts.
+- `C:\ProgramData\gp-autoconnect\vpn.log`: the log.
+- `C:\ProgramData\gp-autoconnect\secret\creds`: your password and MFA secret. Only SYSTEM and Administrators can read it.
+
+To change the password or the QR code later, run `install.cmd -ResetCreds` or `install.cmd -ResetOtp`.
+
+## Differences from Linux
+
+- openconnect for Windows can't run the HIP report script that this gateway asks for, so `gp-windows.py` sends the same report itself before connecting.
+- If `vpnc-script-win.js` isn't next to `openconnect.exe`, the installer looks for `vpnc-script.js` and passes it explicitly. If neither exists, the tunnel comes up with no routes or DNS. Copy `vpnc-script-win.js` from <https://gitlab.com/openconnect/vpnc-scripts> into this folder and run the installer again.
+
+## If it doesn't connect
+
+Run `gp log`, then look for these lines:
+
+- `Login rejected`: wrong password, or the PC clock is off. TOTP needs the clock right to within about 30 seconds, so turn on "Set time automatically".
+- `Cannot start openconnect`: the path in `C:\ProgramData\gp-autoconnect\config` is wrong. Run the installer again with `-OpenConnect`.
+- Errors about tun, TAP or wintun: `wintun.dll` must sit next to `openconnect.exe`. It comes from <https://www.wintun.net>, amd64 build.

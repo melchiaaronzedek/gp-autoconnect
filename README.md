@@ -13,6 +13,8 @@ has no working command-line connect and won't reconnect through MFA unattended.
 Tested on Ubuntu 22.04. It should work on other recent Debian and Ubuntu
 versions, but I haven't tried them.
 
+**On Windows?** See [windows/README.md](windows/README.md).
+
 ## Before you install: what the MFA automation costs you
 
 This tool keeps your VPN password and your authenticator (OTP) secret together
@@ -60,6 +62,7 @@ machine.
 | Watch the log live | `journalctl -u gp-autoconnect -f` |
 | Stop it starting at boot | `sudo systemctl disable --now gp-autoconnect` |
 | Start at boot again | `sudo systemctl enable --now gp-autoconnect` |
+| Get the MFA code (to sign in elsewhere) | `sudo ./otp.sh` or `sudo ./otp.sh --watch` |
 
 In the log, a good login reads `Login OK` followed by `Configured as <ip>`.
 

@@ -67,6 +67,7 @@ chmod 600 "$CREDS"
 
 install -d -m 755 /usr/local/lib/gp-autoconnect
 install -m 755 gp-login.py /usr/local/lib/gp-autoconnect/gp-login.py
+install -m 755 cleanup.sh  /usr/local/lib/gp-autoconnect/cleanup.sh
 
 echo -n "Check: OTP generated on this machine right now = "
 /usr/bin/python3 -I - "$CREDS" <<'EOF'
