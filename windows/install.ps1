@@ -79,6 +79,13 @@ Copy-Item (Join-Path $Src '..\gp-login.py'), (Join-Path $Src 'gp-windows.py') $I
 # creds folder: SYSTEM and Administrators only (SIDs, so it works on any Windows language)
 & icacls $Secret /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 
+# In library mode the script gets a stripped environment; vpnc-wrapper.js restores it, then runs the real one.
+if ($Library -and $Script) {
+    $js = { param($p) $p.Replace('\', '\\') }
+    $wrapper = (Get-Content -Raw (Join-Path $Src 'vpnc-wrapper.js')).Replace('@@SCRIPT@@', (& $js $Script)).Replace('@@LOG@@', (& $js (Join-Path $Data 'vpn.log')))
+    $Script = Join-Path $Data 'vpnc-wrapper.js'
+    Set-Content -Encoding ASCII $Script $wrapper
+}
 @("server=cgp.cdot.in", "openconnect=$OpenConnect", "library=$Library", "script=$Script") | Set-Content -Encoding ASCII (Join-Path $Data 'config')
 
 # --- credentials + MFA secret ----------------------------------------------

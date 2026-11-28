@@ -48,8 +48,11 @@ To change the password or the QR code later, run `install.cmd -ResetCreds` or `i
 
 ## Differences from Linux
 
-- openconnect for Windows can't run the HIP report script that this gateway asks for, so `gp-windows.py` sends the same report itself before connecting.
-- If `vpnc-script-win.js` isn't next to `openconnect.exe`, the installer looks for `vpnc-script.js` and passes it explicitly. If neither exists, the tunnel comes up with no routes or DNS. Copy `vpnc-script-win.js` from <https://gitlab.com/openconnect/vpnc-scripts> into this folder and run the installer again.
+- openconnect for Windows can't run the HIP report script that this gateway requires. Without that report the tunnel comes up but no traffic passes. `gp-windows.py` sends the report itself right after connecting, using the tunnel IP and the md5 that openconnect logs. `HIP: report submitted and accepted` in the log means it worked.
+- When the library runs inside Python, it starts the routing script (`vpnc-script.js`) with an almost empty environment, so the script can't find `cmd.exe`, `netsh` or `route`. The installer therefore points openconnect at `vpnc-wrapper.js`, which restores the environment and then runs the real script.
+- A command-line `openconnect.exe` looks for `vpnc-script-win.js` in its own folder. If that file is missing, the tunnel comes up with no routes or DNS. Copy `vpnc-script-win.js` from <https://gitlab.com/openconnect/vpnc-scripts> next to the exe and run the installer again.
+
+Tested on Windows 11 Home with Anaconda Python 3.9 and OpenConnect-GUI 1.6.2 (libopenconnect v9.12). It logs in with MFA, sends the HIP report, sets up routes and DNS, and reconnects on its own when the session dies.
 
 ## If it doesn't connect
 

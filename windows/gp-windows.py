@@ -181,20 +181,22 @@ def gw_xml(server, path, body):
     return root
 
 
-def submit_hip(server, cookie):
-    """Ask the gateway for our tunnel IP, then send the HIP report if it wants one.
-    openconnect does the same check right after; it then finds nothing left to do."""
+def submit_hip(server, cookie, ip=None, md5=None, ipv6=""):
+    """Send the HIP report if the gateway wants one. With no ip, first ask the gateway for one
+    (used before an openconnect.exe run). Library mode calls this after connecting, with the
+    real tunnel IP and openconnect's own md5, because every getconfig hands out a new IP."""
     try:
-        conf = gw_xml(server, "/ssl-vpn/getconfig.esp",
-                      "client-type=1&protocol-version=p1&app-version=5.1.5-8"
-                      f"&clientos={CLIENT_OS}&os-version=linux-64"
-                      "&hmac-algo=sha1,md5,sha256&enc-algo=aes-128-cbc,aes-256-cbc&" + cookie)
-        ip = (conf.findtext("ip-address") or "").strip()
-        ipv6 = (conf.findtext("ip-address-v6") or "").strip()
+        if not ip:
+            conf = gw_xml(server, "/ssl-vpn/getconfig.esp",
+                          "client-type=1&protocol-version=p1&app-version=5.1.5-8"
+                          f"&clientos={CLIENT_OS}&os-version=linux-64"
+                          "&hmac-algo=sha1,md5,sha256&enc-algo=aes-128-cbc,aes-256-cbc&" + cookie)
+            ip = (conf.findtext("ip-address") or "").strip()
+            ipv6 = (conf.findtext("ip-address-v6") or "").strip()
         if not ip and not ipv6:
             say("HIP: gateway gave no tunnel address; skipping")
             return
-        md5 = csd_md5(cookie)
+        md5 = md5 or csd_md5(cookie)
         addr = urllib.parse.urlencode([(k, v) for k, v in (("client-ip", ip), ("client-ipv6", ipv6)) if v])
         check = gw_xml(server, "/ssl-vpn/hipreportcheck.esp",
                        f"client-role=global-protect-full&{cookie}&{addr}&md5={md5}")
@@ -203,7 +205,10 @@ def submit_hip(server, cookie):
             return
         report = urllib.parse.quote(hip_report(cookie, ip, ipv6, md5), safe="")
         gw_xml(server, "/ssl-vpn/hipreport.esp", f"client-role=global-protect-full&{cookie}&{addr}&report={report}")
-        say("HIP: report submitted")
+        again = gw_xml(server, "/ssl-vpn/hipreportcheck.esp",
+                       f"client-role=global-protect-full&{cookie}&{addr}&md5={md5}")
+        still = (again.findtext("hip-report-needed") or "").strip().lower() == "yes"
+        say("HIP: report submitted" + (", but the gateway still asks for one" if still else " and accepted"))
     except Exception as e:  # never block the connection on HIP trouble
         say(f"HIP: failed ({type(e).__name__}: {e}); connecting anyway")
 
@@ -240,8 +245,13 @@ def _printf(fmt, args):
         if prec == ".*":
             prec = "." + str(ctypes.c_int(take() & 0xFFFFFFFF).value)
         v = take()
-        if c == "s":
-            s = ctypes.string_at(v).decode("utf-8", "replace") if v else "(null)"
+        if c in "sS":
+            if not v:
+                s = "(null)"
+            elif c == "S" or length in ("l", "w"):   # wide string (Windows API text)
+                s = ctypes.wstring_at(v)
+            else:
+                s = ctypes.string_at(v).decode("utf-8", "replace")
             if prec:
                 s = s[: max(0, int(prec[1:] or 0))]
             return s
@@ -255,12 +265,13 @@ def _printf(fmt, args):
             v -= 1 << bits
         spec = "%" + (flags or "") + (width or "") + (prec or "") + {"i": "d", "u": "d"}.get(c, c)
         return spec % v
-    return re.sub(r"%([-+ #0]*)(\*|\d+)?(\.\*|\.\d*)?(hh|h|ll|l|z|j|t|I64)?([diouxXscp%])", conv, fmt)
+    return re.sub(r"%([-+ #0]*)(\*|\d+)?(\.\*|\.\d*)?(hh|h|ll|l|w|z|j|t|I64)?([diouxXsScp%])", conv, fmt)
 
 
 def connect(server, cookie, lib_path, script):
     """Run one VPN session through libopenconnect (what openconnect.exe's main() does)."""
     import ctypes
+    import re
     from ctypes import c_char_p, c_int, c_void_p, CFUNCTYPE, POINTER
     libdir = os.path.dirname(lib_path)
     os.environ["PATH"] = libdir + os.pathsep + os.environ.get("PATH", "")
@@ -269,6 +280,16 @@ def connect(server, cookie, lib_path, script):
     if os.path.exists(os.path.join(libdir, "wintun.dll")):
         # openconnect loads wintun.dll only from the exe's folder or System32; preloading makes it reuse this one
         ctypes.WinDLL(os.path.join(libdir, "wintun.dll"))
+    if os.name == "nt":
+        # libopenconnect (MinGW, msvcrt.dll) builds the vpnc-script environment from msvcrt's _wenviron,
+        # which stays empty inside python.exe until something asks for it. Without this the script runs
+        # with no ComSpec/PATH/SystemRoot and cannot start netsh/route ("cannot find the file specified").
+        try:
+            crt = ctypes.CDLL("msvcrt.dll")
+            crt._wgetenv.restype = ctypes.c_wchar_p
+            crt._wgetenv("PATH")
+        except (OSError, AttributeError):
+            pass
     lib = ctypes.CDLL(lib_path)
     lib.openconnect_get_version.restype = c_char_p
     lib.openconnect_vpninfo_new.restype = c_void_p
@@ -281,11 +302,16 @@ def connect(server, cookie, lib_path, script):
     validate_t = CFUNCTYPE(c_int, c_void_p, c_char_p)
     authform_t = CFUNCTYPE(c_int, c_void_p, c_void_p)
 
+    hip_md5 = []
+
     def progress(_priv, level, fmt, *a):
         try:
             msg = _printf(fmt.decode("utf-8", "replace"), a)
         except Exception:
             msg = fmt.decode("utf-8", "replace")
+        m = re.search(r"HIP report with md5sum ([0-9a-f]{32})", msg)
+        if m:
+            hip_md5.append(m.group(1))
         sys.stderr.write(msg if msg.endswith("\n") else msg + "\n")
         sys.stderr.flush()
 
@@ -310,6 +336,8 @@ def connect(server, cookie, lib_path, script):
     if lib.openconnect_get_ip_info(vi, ctypes.byref(info), None, None) == 0 and info.value:
         addr = ctypes.cast(info, POINTER(c_char_p))[0]
         say(f"Configured as {addr.decode() if addr else '?'}")
+        if hip_md5 and addr:   # openconnect can't run the HIP script on Windows: send the report ourselves
+            submit_hip(server, cookie, ip=addr.decode(), md5=hip_md5[-1])
     ret = lib.openconnect_mainloop(vi, 60, 10)
     say(f"VPN session ended ({ret})")
     return 1
@@ -337,7 +365,8 @@ def run():
                     time.sleep(300)
                 time.sleep(20)
                 continue
-            submit_hip(server, cookie)
+            if not conf.get("library"):
+                submit_hip(server, cookie)   # library mode does it after connecting, in connect()
             say("Starting openconnect")
             try:
                 p = subprocess.Popen(openconnect_cmd(conf), stdin=subprocess.PIPE, stdout=logf,
